@@ -32,6 +32,7 @@ from bot.qq.api import send_c2c, send_group_card, send_group_msg
 from bot.qq.auth import TokenManager
 from bot.qq.client import QQBotClient
 from bot.qq.mentions import detect_at_bot
+from bot.push import Pusher, parse_targets
 from bot.ratelimit import RateLimiter
 from bot.repeat import Repeater
 from bot.reply import deliver
@@ -306,6 +307,18 @@ async def main() -> bool:
             await send_group_msg(session, token, gid, text)
 
         repeater = Repeater(settings.repeat_delay, send_repeat, settings.repeat_min_count)
+
+        async def send_push(text: str, target: str) -> None:
+            """定时推送发送：主动消息（不带 msg_id / 不带引用）。
+
+            target 形如 ``group:<群openid>`` 或 ``c2c:<私聊openid>``。
+            """
+            kind, _, ident = target.partition(":")
+            token = await tokens.get(session)
+            if kind == "group":
+                await send_group_msg(session, token, ident, text)
+            else:
+                await send_c2c(session, token, ident, text)
 
         async def try_bili(
             data: dict,
@@ -627,7 +640,27 @@ async def main() -> bool:
         run_task = asyncio.create_task(client.run(), name="qq-run")
         esc_task = asyncio.create_task(wait_for_escape(), name="esc-watch")
         restart_task = asyncio.create_task(restart_event.wait(), name="restart-watch")
-        tasks = (run_task, esc_task, restart_task)
+        tasks = [run_task, esc_task, restart_task]
+
+        # 定时推送（不烧 token）：.env 里 PUSH_TIMES / PUSH_TARGET 都填了才启用。
+        # 目标格式 group:<群openid> / c2c:<私聊openid>（官方协议用 openid，不是 QQ 号）。
+        pusher_task: asyncio.Task | None = None
+        _push_targets = parse_targets(settings.push_target)
+        if settings.push_times and _push_targets:
+            pusher = Pusher(
+                send_push,
+                times=settings.push_times,
+                weekdays=settings.push_weekdays,
+                text=settings.push_text,
+                targets=_push_targets,
+            )
+            pusher_task = asyncio.create_task(pusher.run(), name="push")
+            tasks.append(pusher_task)
+        elif settings.push_times or settings.push_target:
+            log.warning(
+                "定时推送未启用：PUSH_TIMES=%r PUSH_TARGET=%r（目标要写成 group:<openid>）",
+                settings.push_times, settings.push_target,
+            )
 
         restarting = False
         try:

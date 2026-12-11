@@ -16,6 +16,14 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 from bot import bili
+from bot.push import (
+    DEFAULT_TEXT,
+    MAX_TEXT_LEN,
+    Pusher,
+    parse_targets,
+    parse_times,
+    parse_weekdays,
+)
 from bot.qq.mentions import detect_at_bot, split_mentions
 from bot.repeat import Repeater
 
@@ -744,6 +752,101 @@ def test_switch() -> None:
         check("全局关闸时不识别", not sw4.allowed("c2c", ""))
 
 
+def test_push() -> None:
+    print("\n== 定时推送 ==")
+    import datetime as dt
+
+    # 1) 时刻解析
+    check("时刻解析", parse_times("09:00,14:00") == [(9, 0), (14, 0)],
+          f"实际 {parse_times('09:00,14:00')}")
+    check("时刻去重+排序", parse_times("14:00,09:00,14:00") == [(9, 0), (14, 0)],
+          f"实际 {parse_times('14:00,09:00,14:00')}")
+    check("时刻空串 → 空列表", parse_times("") == [])
+    check("时刻容错（带空格/单数字）", parse_times(" 9:00 , 14:30 ") == [(9, 0), (14, 30)],
+          f"实际 {parse_times(' 9:00 , 14:30 ')}")
+
+    # 2) 星期解析
+    check("星期区间", parse_weekdays("1-5") == {1, 2, 3, 4, 5},
+          f"实际 {parse_weekdays('1-5')}")
+    check("星期枚举", parse_weekdays("1,3,5") == {1, 3, 5},
+          f"实际 {parse_weekdays('1,3,5')}")
+    check("星期乱写 → 默认工作日", parse_weekdays("xyz") == {1, 2, 3, 4, 5},
+          f"实际 {parse_weekdays('xyz')}")
+
+    # 3) 目标解析（官方协议用 openid）
+    tg = parse_targets("group:ABC123,c2c:DEF456")
+    check("目标解析", tg == [("group", "ABC123"), ("c2c", "DEF456")], f"实际 {tg}")
+    check("目标去重保序",
+          parse_targets("group:A,group:A,c2c:B") == [("group", "A"), ("c2c", "B")],
+          f"实际 {parse_targets('group:A,group:A,c2c:B')}")
+    check("目标缺 kind → 丢掉", parse_targets("ABC123") == [],
+          f"实际 {parse_targets('ABC123')}")
+    check("目标空 → 空列表", parse_targets("") == [])
+
+    # 4) next_fire
+    tz = dt.timezone(dt.timedelta(hours=8))
+    p = Pusher(lambda t, g: None, times="09:00,14:00", weekdays="1-5",
+               text="", targets=[("group", "A")])
+    # 2026-12-11 是周五
+    wed = dt.datetime(2026, 12, 9, 10, 0, tzinfo=tz)   # 周三 10:00 → 下一次是 14:00
+    nxt = p.next_fire(wed)
+    check("下一次触发 = 当天 14:00",
+          nxt == dt.datetime(2026, 12, 9, 14, 0, tzinfo=tz), f"实际 {nxt}")
+    # 周五 23:00 → 下一个工作日（周一）09:00
+    fri = dt.datetime(2026, 12, 11, 23, 0, tzinfo=tz)
+    nxt2 = p.next_fire(fri)
+    check("周末跳过 → 下周一 09:00",
+          nxt2 == dt.datetime(2026, 12, 14, 9, 0, tzinfo=tz), f"实际 {nxt2}")
+
+    # 5) 文案：留空用内置默认（提到高峰时段）
+    check("默认文案非空", bool(DEFAULT_TEXT))
+    check("默认文案提到高峰", "高峰" in DEFAULT_TEXT, f"实际 {DEFAULT_TEXT!r}")
+    check("默认文案不超长", len(DEFAULT_TEXT) <= MAX_TEXT_LEN,
+          f"实际 {len(DEFAULT_TEXT)}")
+    p2 = Pusher(lambda t, g: None, times="09:00", weekdays="1-5",
+                text="", targets=[("group", "A")])
+    check("留空文案 → 用默认值", p2._text == DEFAULT_TEXT, f"实际 {p2._text!r}")
+    p3 = Pusher(lambda t, g: None, times="09:00", weekdays="1-5",
+                text="自定义", targets=[("group", "A")])
+    check("自定义文案优先", p3._text == "自定义", f"实际 {p3._text!r}")
+
+
+async def test_push_fire() -> None:
+    print("\n== 定时推送：实际发送 ==")
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(text: str, target: str) -> None:
+        sent.append((text, target))
+
+    p = Pusher(fake_send, times="09:00", weekdays="1-5", text="测试文案",
+               targets=[("group", "G1"), ("c2c", "U1")])
+    await p._fire()
+    check("发到所有目标", len(sent) == 2, f"实际 {len(sent)}")
+    check("目标格式正确",
+          sent == [("测试文案", "group:G1"), ("测试文案", "c2c:U1")], f"实际 {sent}")
+
+    # 超长文案要截断（官方接口 content 长度上限）
+    sent.clear()
+    p2 = Pusher(fake_send, times="09:00", weekdays="1-5", text="长" * 900,
+                targets=[("group", "G1")])
+    await p2._fire()
+    check("超长文案被截断", len(sent) == 1 and len(sent[0][0]) == MAX_TEXT_LEN,
+          f"实际 {len(sent[0][0]) if sent else 0}")
+
+    # 某个目标失败不能影响其他目标
+    sent.clear()
+
+    async def flaky(text: str, target: str) -> None:
+        if target.startswith("group"):
+            raise RuntimeError("boom")
+        sent.append((text, target))
+
+    p3 = Pusher(flaky, times="09:00", weekdays="1-5", text="x",
+                targets=[("group", "G1"), ("c2c", "U1")])
+    await p3._fire()
+    check("单个目标失败不影响其他", sent == [("x", "c2c:U1")], f"实际 {sent}")
+
+
 async def main() -> int:
     await test_repeat()
     test_bili_extract()
@@ -755,6 +858,8 @@ async def main() -> int:
     test_phigros()
     test_ecust_vision()
     test_switch()
+    test_push()
+    await test_push_fire()
     await test_admin_ids()
     test_mentions()
     print()

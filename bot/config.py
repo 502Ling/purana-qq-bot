@@ -99,6 +99,15 @@ class Settings:
     pool_aliases: dict[str, str]
     # 默认池子（/img 不带参数时用这个）
     pool_default: str
+    # 定时推送（到点发一段文字，不烧 token）
+    # 触发时刻，逗号分隔，如 "09:00,14:00"；空 = 不启用
+    push_times: str
+    # 星期，1=周一 … 7=周日，如 "1-5"；空 = 默认工作日
+    push_weekdays: str
+    # 推送目标，逗号分隔，如 "group:<群openid>,c2c:<私聊openid>"；空 = 不启用
+    push_target: str
+    # 推送文案；留空 = 用内置的 DeepSeek 错峰提醒
+    push_text: str
 
     @property
     def admin_openid(self) -> str:
@@ -198,4 +207,10 @@ def load_settings() -> Settings:
         pool_aliases=parse_pool_aliases(os.getenv("POOL_ALIASES", "")),
         # /img 不带参数时用哪个池子（留空 = 必须带池子名）
         pool_default=os.getenv("POOL_DEFAULT", "").strip(),
+
+        # 定时推送（三个都填了才启用）
+        push_times=os.getenv("PUSH_TIMES", "").strip(),
+        push_weekdays=os.getenv("PUSH_WEEKDAYS", "1-5").strip() or "1-5",
+        push_target=os.getenv("PUSH_TARGET", "").strip(),
+        push_text=os.getenv("PUSH_TEXT", "").strip(),
     )

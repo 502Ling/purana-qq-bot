@@ -46,6 +46,7 @@ bot/
   reply.py          先回执后答复（慢消息不冷场）
   ratelimit.py      滑动窗口限流（/raw 防刷）
   repeat.py         群复读（连续同文本 + 多人 → 复读）
+  push.py           定时推送（到点发文字，不烧 token）
   bili.py           B站分享识别（找链接 → 查接口 → 发卡片）
   keys.py           Esc 键监听（优雅退出）
   agent.py          转发给本地 AI 网关（= 人格）
@@ -333,6 +334,28 @@ PGR_DATA_ROOT=/path/to/your/phigros-data
 曲绘是**只读**的，绝不写共享目录。唯一的写操作是 `/pgr alias`
 （往共享 CSV 追加别名 —— 写的是同一份，所以两边互相可见）。
 
+### 定时推送（`bot/push.py`）
+
+到点自动发一段文字，**不烧 token**（纯 asyncio 定时器，常驻进程内）。
+
+| 变量 | 作用 |
+| --- | --- |
+| `PUSH_TIMES` | 触发时刻，逗号分隔，如 `09:00,14:00`；留空 = 不启用 |
+| `PUSH_WEEKDAYS` | 星期，`1`=周一 … `7`=周日，支持 `1-5` 或 `1,3,5` |
+| `PUSH_TARGET` | 目标，`group:<群openid>` 或 `c2c:<私聊openid>`，多个用逗号分隔 |
+| `PUSH_TEXT` | 推送文案；留空 = 用内置的 DeepSeek 错峰提醒 |
+
+⚠️ **目标用的是 openid，不是 QQ 号**（官方协议和 OneBot 不一样）。
+群 openid 在 `data/logs/purana.log` 里搜「收到群聊 group=」能看到。
+
+> 功能来自 Nico_21599 的同名模块（那边走 OneBot，目标是 QQ 号）。
+> 搬过来时改了：目标支持多个、文本超 400 字自动截断、目标格式认不出来直接丢弃
+> （宁可不发，也别把消息发到莫名其妙的地方）。
+
+当前用途：DeepSeek 错峰定价提醒。高峰时段 = UTC 01:00–04:00 / 06:00–10:00
+（周一至周五，不含法定节假日）= 北京时间 **09:00–12:00 / 14:00–18:00**，
+其余时段（含周末、节假日）半价。
+
 ### 群里发命令
 
 群里**不 @ 机器人**也能发命令（可用 `GROUP_COMMAND_ENABLE=0` 关掉）：
@@ -437,7 +460,7 @@ schtasks /create /tn "PURANA_ECUST Bot" /tr "wscript.exe \"D:\CIC\QQbot\PURANA_E
 - [x] B站分享识别（bot/bili.py）+ 图文卡片发送 + /bili 按群开关
 - [ ] 图片 / 富媒体消息（msg_type=7，需先上传 file_info）
 - [ ] 人设管理 /system、/forget、/balance
-- [ ] 定时推送
+- [x] 定时推送（bot/push.py，从 Nico_21599 搬过来，适配官方协议的 openid 目标）
 
 ## 官方协议明确做不到的（别再设计）
 
