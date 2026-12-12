@@ -104,6 +104,7 @@ python -m venv venv
 - `/raw <内容>` — 用当前 ECUST 模型回答（带上下文，最近 20 条）
 - `/ping` — 测当前 ECUST 模型连通性（不记入上下文）
 - `/bili` — 查看 / 开关本群的 B站识别（仅管理员）
+- `/push` — 查看 / 开关定时推送（总闸 + 单个目标，仅管理员）
 - `/whoami` — 显示你的 openid（加管理员白名单用）
 - `/restart` — 重启机器人（仅管理员；无白名单时所有人都是管理员）
 
@@ -340,10 +341,23 @@ PGR_DATA_ROOT=/path/to/your/phigros-data
 
 | 变量 | 作用 |
 | --- | --- |
+| `PUSH_ENABLE` | 总闸，`0/false/off` = 全关（运行时也能用 `/push` 改） |
 | `PUSH_TIMES` | 触发时刻，逗号分隔，如 `09:00,14:00`；留空 = 不启用 |
 | `PUSH_WEEKDAYS` | 星期，`1`=周一 … `7`=周日，支持 `1-5` 或 `1,3,5` |
 | `PUSH_TARGET` | 目标，`group:<群openid>` 或 `c2c:<私聊openid>`，多个用逗号分隔 |
 | `PUSH_TEXT` | 推送文案；留空 = 用内置的 DeepSeek 错峰提醒 |
+
+开关（和 B 站那套同构，运行时改**不用重启**）：
+
+| 命令 | 作用 |
+| --- | --- |
+| `/push` | 看状态：总闸 + 每个目标的开/关 |
+| `/push on` / `/push off` | 开关**总闸**（一次关掉所有目标） |
+| `/push off <序号>` / `/push on <序号>` | 开关**单个目标**（序号从 1 开始） |
+| `/push off group:<openid>` | 同上，直接写完整目标串 |
+
+状态存在 `data/push_switch.json`，**文件里的值优先于 `.env`** ——
+想回到 `.env` 的设置就删掉这个文件。
 
 ⚠️ **目标用的是 openid，不是 QQ 号**（官方协议和 OneBot 不一样）。
 群 openid 在 `data/logs/purana.log` 里搜「收到群聊 group=」能看到。
@@ -461,6 +475,7 @@ schtasks /create /tn "PURANA_ECUST Bot" /tr "wscript.exe \"D:\CIC\QQbot\PURANA_E
 - [ ] 图片 / 富媒体消息（msg_type=7，需先上传 file_info）
 - [ ] 人设管理 /system、/forget、/balance
 - [x] 定时推送（bot/push.py，从 Nico_21599 搬过来，适配官方协议的 openid 目标）
+- [x] 定时推送开关（/push：总闸 + 按目标，改完不用重启）
 
 ## 官方协议明确做不到的（别再设计）
 

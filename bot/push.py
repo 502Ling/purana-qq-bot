@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
 import re
+from pathlib import Path
 from typing import Awaitable, Callable, Iterable
 
 log = logging.getLogger("purana.push")
@@ -98,6 +100,81 @@ def parse_targets(spec: str) -> list[tuple[str, str]]:
     return uniq
 
 
+class PushSwitch:
+    """定时推送的开关：全局总闸 + 按目标的黑名单（运行时可改，不用重启）。
+
+    和 ``bot.bili.BiliSwitch`` 同一套思路：
+    - 总闸初值来自 .env 的 ``PUSH_ENABLE``（0/false/off = 全关）
+    - 运行时改过的状态存在 ``data/push_switch.json``（总闸 + 关掉的目标）
+    - **文件里的总闸优先于 .env** —— 想要回 .env 的设置就删掉这个文件
+
+    目标键就是 ``kind:id``（如 ``group:330204FC…``），和 Pusher 发消息时用的
+    目标串完全一致，避免两处写法对不上。
+    """
+
+    def __init__(
+        self,
+        path,
+        enabled: bool = True,
+        off_targets: Iterable[str] = (),
+    ) -> None:
+        self.path = Path(path)
+        self.enabled = bool(enabled)
+        self.off_targets: set[str] = {
+            str(t).strip() for t in off_targets if str(t).strip()
+        }
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            data = json.loads(self.path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        if "enabled" in data:
+            self.enabled = bool(data["enabled"])
+        targets = data.get("off_targets")
+        if isinstance(targets, list):
+            self.off_targets = {
+                str(t).strip() for t in targets if str(t).strip()
+            }
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "enabled": self.enabled,
+                "off_targets": sorted(self.off_targets),
+            }
+            self.path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            log.warning("推送开关状态写入失败：%s", self.path, exc_info=True)
+
+    def allowed(self, target: str) -> bool:
+        """这个目标现在要不要发。总闸关了谁都别发。"""
+        if not self.enabled:
+            return False
+        return str(target).strip() not in self.off_targets
+
+    def set_global(self, on: bool) -> None:
+        self.enabled = bool(on)
+        self._save()
+
+    def set_target(self, target: str, on: bool) -> None:
+        t = str(target).strip()
+        if not t:
+            return
+        if on:
+            self.off_targets.discard(t)
+        else:
+            self.off_targets.add(t)
+        self._save()
+
+
 class Pusher:
     """到点推送文字。纯 asyncio，不烧 token。"""
 
@@ -109,12 +186,14 @@ class Pusher:
         weekdays: str,
         text: str,
         targets: Iterable[tuple[str, str]],
+        switch: "PushSwitch | None" = None,
     ) -> None:
         self._send = send
         self._times = parse_times(times)
         self._days = parse_weekdays(weekdays)
         self._text = (text or "").strip() or DEFAULT_TEXT
         self._targets = list(targets)
+        self._switch = switch
 
     @property
     def times(self) -> list[tuple[int, int]]:
@@ -168,6 +247,10 @@ class Pusher:
             text = text[:MAX_TEXT_LEN]
         for kind, ident in self._targets:
             target = f"{kind}:{ident}"
+            # 开关（总闸 / 按目标）在这里生效 —— 改了立刻见效，不用重启。
+            if self._switch is not None and not self._switch.allowed(target):
+                log.info("定时推送跳过（已关闭）：%s", target)
+                continue
             try:
                 await self._send(text, target)
                 log.info("已推送（%s）：%s", target, text[:40])

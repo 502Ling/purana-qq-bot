@@ -108,6 +108,8 @@ class Settings:
     push_target: str
     # 推送文案；留空 = 用内置的 DeepSeek 错峰提醒
     push_text: str
+    # 定时推送总闸（0/false/off = 全关）；运行时可用 /push 改
+    push_enabled: bool
 
     @property
     def admin_openid(self) -> str:
@@ -213,4 +215,7 @@ def load_settings() -> Settings:
         push_weekdays=os.getenv("PUSH_WEEKDAYS", "1-5").strip() or "1-5",
         push_target=os.getenv("PUSH_TARGET", "").strip(),
         push_text=os.getenv("PUSH_TEXT", "").strip(),
+        # 定时推送总闸（运行时 /push 可以改，改了写进 data/push_switch.json）
+        push_enabled=os.getenv("PUSH_ENABLE", "1").strip().lower()
+        not in ("0", "false", "off", "no"),
     )

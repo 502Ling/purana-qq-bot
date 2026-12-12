@@ -32,7 +32,7 @@ from bot.qq.api import send_c2c, send_group_card, send_group_msg
 from bot.qq.auth import TokenManager
 from bot.qq.client import QQBotClient
 from bot.qq.mentions import detect_at_bot
-from bot.push import Pusher, parse_targets
+from bot.push import Pusher, PushSwitch, parse_targets
 from bot.ratelimit import RateLimiter
 from bot.repeat import Repeater
 from bot.reply import deliver
@@ -108,6 +108,18 @@ async def main() -> bool:
         settings.bili_off_groups,
         settings.bili_only_groups,
     )
+    # 定时推送开关（总闸 + 按目标；运行时 /push 改，写进 data/push_switch.json）
+    push_switch = PushSwitch(
+        settings.data_dir / "push_switch.json",
+        settings.push_enabled,
+    )
+    _push_targets = parse_targets(settings.push_target)
+    push_info = {
+        "times": settings.push_times,
+        "weekdays": settings.push_weekdays,
+        "text": settings.push_text,
+        "targets": [f"{k}:{v}" for k, v in _push_targets],
+    }
 
     # 去重：同一个 msg_id 只处理一次。值 = 这条消息是不是 @ 了机器人
     # （用来决定后到的 @ 事件能不能「升级」放行）
@@ -176,6 +188,8 @@ async def main() -> bool:
                     is_admin=is_admin_of(author_ids, member_role, scene),
                     rate_limit=rate_limit,
                     bili_switch=bili_switch,
+                    push_switch=push_switch,
+                    push_info=push_info,
                     group_openid=group_openid,
                     is_group=scene == "group",
                     author_ids=author_ids,
@@ -644,8 +658,8 @@ async def main() -> bool:
 
         # 定时推送（不烧 token）：.env 里 PUSH_TIMES / PUSH_TARGET 都填了才启用。
         # 目标格式 group:<群openid> / c2c:<私聊openid>（官方协议用 openid，不是 QQ 号）。
+        # 总闸/单目标开关由 push_switch 管（运行时 /push 改，不用重启）。
         pusher_task: asyncio.Task | None = None
-        _push_targets = parse_targets(settings.push_target)
         if settings.push_times and _push_targets:
             pusher = Pusher(
                 send_push,
@@ -653,6 +667,7 @@ async def main() -> bool:
                 weekdays=settings.push_weekdays,
                 text=settings.push_text,
                 targets=_push_targets,
+                switch=push_switch,
             )
             pusher_task = asyncio.create_task(pusher.run(), name="push")
             tasks.append(pusher_task)
@@ -661,6 +676,8 @@ async def main() -> bool:
                 "定时推送未启用：PUSH_TIMES=%r PUSH_TARGET=%r（目标要写成 group:<openid>）",
                 settings.push_times, settings.push_target,
             )
+        else:
+            log.info("未配置 PUSH_TIMES / PUSH_TARGET，定时推送不启用")
 
         restarting = False
         try:

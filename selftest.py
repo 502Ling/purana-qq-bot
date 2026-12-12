@@ -20,6 +20,7 @@ from bot.push import (
     DEFAULT_TEXT,
     MAX_TEXT_LEN,
     Pusher,
+    PushSwitch,
     parse_targets,
     parse_times,
     parse_weekdays,
@@ -811,6 +812,96 @@ def test_push() -> None:
     check("自定义文案优先", p3._text == "自定义", f"实际 {p3._text!r}")
 
 
+def test_push_switch() -> None:
+    print("\n== 定时推送开关 ==")
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "push_switch.json"
+        sw = PushSwitch(p, enabled=True)
+        check("默认全开", sw.allowed("group:A"))
+        check("默认总闸开", sw.enabled)
+
+        sw.set_target("group:A", False)
+        check("关掉单目标", not sw.allowed("group:A"))
+        check("其他目标不受影响", sw.allowed("group:B"))
+
+        # 重新加载要能读回
+        sw2 = PushSwitch(p, enabled=True)
+        check("名单持久化", not sw2.allowed("group:A"))
+
+        # 总闸关了谁都别发
+        sw2.set_global(False)
+        check("总闸关 → 全不发", not sw2.allowed("group:B"))
+        sw3 = PushSwitch(p, enabled=True)
+        check("总闸状态持久化（文件优先于构造参数）", not sw3.enabled)
+
+        # 白名单模式下再打开单目标（先把总闸打开）
+        sw3.set_global(True)
+        sw3.set_target("group:A", True)
+        sw4 = PushSwitch(p, enabled=True)
+        check("重开单目标生效", sw4.allowed("group:A"), f"实际 {sw4.off_targets}")
+
+
+async def test_push_command() -> None:
+    print("\n== /push 命令 ==")
+    import tempfile
+    from pathlib import Path
+
+    from bot.commands import CommandContext, handle
+
+    with tempfile.TemporaryDirectory() as td:
+        sw = PushSwitch(Path(td) / "push_switch.json", enabled=True)
+        info = {
+            "times": "09:00,14:00",
+            "weekdays": "1-5",
+            "targets": ["group:AAA", "c2c:BBB"],
+        }
+
+        # 非管理员 → 拒绝
+        ctx0 = CommandContext(openid="X", is_admin=False, push_switch=sw, push_info=info)
+        out0 = await handle("/push", ctx0)
+        check("非管理员 /push 被拒", "管理员" in out0, f"实际 {out0}")
+
+        # 管理员看状态
+        ctx = CommandContext(openid="X", is_admin=True, push_switch=sw, push_info=info)
+        out = await handle("/push", ctx)
+        check("/push 显示总闸", "总闸" in out, f"实际 {out}")
+        check("/push 列出目标", "group:AAA" in out and "c2c:BBB" in out, f"实际 {out}")
+        check("/push 显示时刻", "09:00" in out, f"实际 {out}")
+
+        # 关单个目标（按序号）
+        out = await handle("/push off 1", ctx)
+        check("/push off 1 关掉第一个目标", "group:AAA" in out, f"实际 {out}")
+        check("开关状态生效", not sw.allowed("group:AAA"), f"实际 {out}")
+        check("第二个目标不受影响", sw.allowed("c2c:BBB"))
+
+        # 再打开
+        out = await handle("/push on 1", ctx)
+        check("/push on 1 重新打开", sw.allowed("group:AAA"), f"实际 {out}")
+
+        # 总闸
+        out = await handle("/push off", ctx)
+        check("/push off 关总闸", not sw.enabled, f"实际 {out}")
+        check("总闸关掉后状态提示", "已关闭" in out, f"实际 {out}")
+
+        out = await handle("/push on", ctx)
+        check("/push on 开总闸", sw.enabled, f"实际 {out}")
+
+        # 认不出的目标 → 报错不崩
+        out = await handle("/push off 99", ctx)
+        check("序号越界 → 提示", "认不出" in out, f"实际 {out}")
+
+        # 没配目标的情况
+        ctx2 = CommandContext(
+            openid="X", is_admin=True, push_switch=sw,
+            push_info={"times": "", "weekdays": "1-5", "targets": []},
+        )
+        out = await handle("/push", ctx2)
+        check("无目标 → 提示未启用", "PUSH_TARGET" in out, f"实际 {out}")
+
+
 async def test_push_fire() -> None:
     print("\n== 定时推送：实际发送 ==")
     sent: list[tuple[str, str]] = []
@@ -846,6 +937,25 @@ async def test_push_fire() -> None:
     await p3._fire()
     check("单个目标失败不影响其他", sent == [("x", "c2c:U1")], f"实际 {sent}")
 
+    # 开关：关掉的目标不发，其他照发
+    sent.clear()
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as td:
+        sw = PushSwitch(Path(td) / "push_switch.json", enabled=True)
+        sw.set_target("group:G1", False)
+        p4 = Pusher(fake_send, times="09:00", weekdays="1-5", text="x",
+                    targets=[("group", "G1"), ("c2c", "U1")], switch=sw)
+        await p4._fire()
+        check("开关关掉的目标不发", sent == [("x", "c2c:U1")], f"实际 {sent}")
+
+        # 总闸关了 → 一个都不发
+        sent.clear()
+        sw.set_global(False)
+        await p4._fire()
+        check("总闸关 → 一个都不发", sent == [], f"实际 {sent}")
+
 
 async def main() -> int:
     await test_repeat()
@@ -859,6 +969,8 @@ async def main() -> int:
     test_ecust_vision()
     test_switch()
     test_push()
+    test_push_switch()
+    await test_push_command()
     await test_push_fire()
     await test_admin_ids()
     test_mentions()

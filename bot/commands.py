@@ -46,6 +46,7 @@ HELP_TEXT = """可用命令：
 /model [名字] - 查看 / 切换 ECUST 模型
 /ping - 测当前 ECUST 模型连通性（不记入上下文）
 /bili - 查看 / 开关本群的 B 站识别
+/push - 查看 / 开关定时推送（总闸 + 单个目标）
 /asimg <文字> - 把文字渲染成图片发出来
 /image <网址|图片名> - 发指定图片
 /restart - 重启机器人""".format(CHOOSE_MAX=CHOOSE_MAX)
@@ -78,6 +79,8 @@ class CommandContext:
     restart_requested: bool = False             # /restart 会把它置 True，由 run.py 善后
     rate_limit: object = None                   # bot.ratelimit.RateLimiter（给 /raw 防刷）
     bili_switch: object = None                  # bot.bili.BiliSwitch（/bili 按群开关）
+    push_switch: object = None                  # bot.push.PushSwitch（/push 开关定时推送）
+    push_info: dict = field(default_factory=dict)   # /push 展示用：times/weekdays/targets/text
     group_openid: str = ""                      # 群聊才有（/bili 是按群开关）
     is_group: bool = False                      # 当前是不是群聊
     user_openid: str = ""                       # 私聊场景的用户 openid（群里没这个值）
@@ -157,6 +160,8 @@ async def handle(text: str, ctx: CommandContext) -> str:
         return await _handle_whoami(ctx)
     if name == "bili":
         return await _handle_bili(args, ctx)
+    if name == "push":
+        return await _handle_push(args, ctx)
     if name == "image":
         return await _handle_image(args, ctx)
     if name == "img":
@@ -322,6 +327,86 @@ async def _handle_bili(args: list[str], ctx: CommandContext) -> str:
         sw.set_group(gid, False)
         return f"已关闭本群（{gid[:12]}…）的 B站识别。"
     return "用法：/bili 看状态；/bili on | /bili off 开关本群"
+
+
+async def _handle_push(args: list[str], ctx: CommandContext) -> str:
+    """/push —— 查看 / 开关定时推送（仅管理员）。
+
+    两种粒度：
+    - **总闸**：``/push on`` / ``/push off`` —— 一次关掉所有目标
+    - **单个目标**：``/push off 2`` / ``/push on group:xxxx`` —— 只关一个
+
+    目标可以用序号（1 起）或完整目标串（``group:<openid>``）指认。
+    状态存在 data/push_switch.json，改了立刻生效，不用重启。
+    """
+    sw = ctx.push_switch
+    if sw is None:
+        return "定时推送开关不可用"
+    if not ctx.is_admin:
+        return "只有管理员能改这个开关。"
+
+    info = ctx.push_info or {}
+    targets: list[str] = [str(t) for t in (info.get("targets") or [])]
+
+    def resolve(ref: str) -> str | None:
+        """序号（1 起）或完整目标串 → 目标；认不出来返回 None。"""
+        ref = ref.strip()
+        if not ref:
+            return None
+        if ref.isdigit():
+            idx = int(ref) - 1
+            if 0 <= idx < len(targets):
+                return targets[idx]
+            return None
+        for t in targets:
+            if t == ref:
+                return t
+        return None
+
+    if not args:
+        lines = []
+        lines.append(
+            "定时推送：总闸"
+            + ("已开启" if sw.enabled else "已关闭")
+            + ("（PUSH_ENABLE=0）" if not sw.enabled else "")
+        )
+        if not targets:
+            lines.append("没有配置推送目标（PUSH_TARGET 为空），推送未启用。")
+        else:
+            times = info.get("times") or "(未设)"
+            weekdays = info.get("weekdays") or "1-5"
+            lines.append(f"时刻：{times}（周{weekdays}）")
+            for i, t in enumerate(targets, 1):
+                state = "开" if sw.allowed(t) else "关"
+                lines.append(f"  {i}. {t}　[{state}]")
+            lines.append("用 /push on | /push off 开关总闸；/push off <序号> 关单个目标。")
+        return "\n".join(lines)
+
+    head = args[0].lower()
+    on_words = ("on", "开", "开启")
+    off_words = ("off", "关", "关闭")
+
+    if head in on_words or head in off_words:
+        want_on = head in on_words
+        # 带目标 → 只改那个；不带 → 改总闸
+        if len(args) >= 2:
+            target = resolve(args[1])
+            if target is None:
+                return (
+                    f"认不出目标「{args[1]}」。"
+                    f"用序号（1-{len(targets)}）或完整目标串。"
+                )
+            sw.set_target(target, want_on)
+            return f"已{'开启' if want_on else '关闭'}目标 {target} 的定时推送。"
+        sw.set_global(want_on)
+        return f"定时推送总闸已{'开启' if want_on else '关闭'}。"
+
+    return (
+        "用法：\n"
+        "/push —— 看状态\n"
+        "/push on | /push off —— 开关总闸\n"
+        "/push on | off <序号|目标> —— 开关单个目标"
+    )
 
 
 async def _handle_image(args: list[str], ctx: CommandContext) -> str:
